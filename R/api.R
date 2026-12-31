@@ -155,6 +155,9 @@ fdm_evidence <- function(raw_counts, library_variants, reference, id = "library"
 #' @param subtract_genuine_doubles Remove genuine double mutants from the evidence.
 #' @param wildtype `TRUE` for a library of the unmutated template, which has no anchors: the evidence
 #'   is summed and no rates are estimated.
+#' @param wt_cov Optional paths of the libraries' wildtype-read coverage tables (`dms_count --wt_cov`), one
+#'   per evidence file, in the same order. The genuine-double subtraction then takes j's true frequency
+#'   as its observed frequency minus e_j x the wildtype fraction of its coverage (otherwise minus e_j).
 #' @param outdir Optional directory to write `fdm_rates.csv`, `fdm_prior_fit.csv`,
 #'   `fdm_rates_per_library.csv` and `fdm_kappa_profile.csv` to.
 #' @return A list of data frames: `rates` (per SNV, the rate is column `e`), `prior_fit`,
@@ -162,8 +165,11 @@ fdm_evidence <- function(raw_counts, library_variants, reference, id = "library"
 #' @export
 fdm_estimate <- function(evidence, profiles = NULL, exposures = NULL, id = "pool", method = c("eb", "mle"),
                          prior = c("trinucleotide_context", "substitution_type"), max_fd_dist = 40,
-                         subtract_genuine_doubles = TRUE, wildtype = FALSE, outdir = NULL) {
+                         subtract_genuine_doubles = TRUE, wildtype = FALSE, outdir = NULL, wt_cov = NULL) {
     method <- match.arg(method)
+    if (!is.null(wt_cov) && length(wt_cov) != length(evidence))
+        stop("one wildtype coverage table per evidence file, in the same order")
+    if (!is.null(wt_cov)) wt_cov <- wt_cov[match(by_library(evidence), evidence)]
     prior <- match.arg(prior)
     sibling <- function(name) {
         f <- file.path(dirname(evidence), name)
@@ -188,6 +194,12 @@ fdm_estimate <- function(evidence, profiles = NULL, exposures = NULL, id = "pool
               kappa_exposure(exposures, kp[["kappa"]], pool[["pooled"]][["base_mut"]]) else
               rep(0, nrow(pool[["pooled"]]))
     f_obs <- with(pool[["pooled"]], ifelse(is.finite(cov) & cov > 0, counts / cov, 0))
+    wt_frac <- if (is.null(wt_cov)) NULL else pooled_wt_fraction(evidence_tables, wt_cov, pool[["pooled"]][["base_mut"]])
+    if (!is.null(wt_frac) && any(kw > 0)) {
+        cv <- ifelse(is.finite(pool[["pooled"]][["cov"]]), pool[["pooled"]][["cov"]], 0)
+        message("Genuine doubles: false singles from the wildtype reads, ",
+                sprintf("%.1f", 100 * sum(wt_frac * cv) / max(sum(cv), 1e-300)), " % of the coverage.")
+    }
     if (any(kw > 0))
         message("Genuine doubles: kappa ", sprintf("%.3f", min(kp[["kappa"]])), " to ",
                 sprintf("%.3f", max(kp[["kappa"]])), " over ", nrow(kp), " codon distances; ",
@@ -205,7 +217,7 @@ fdm_estimate <- function(evidence, profiles = NULL, exposures = NULL, id = "pool
         res <- list(rates = wt_rates,
                     prior = NULL, note = "wildtype-template library - no false-double correction applied")
     } else {
-        res <- estimate_core(pool[["pooled"]], method = method, prior = prior, kw = kw, f_obs = f_obs)
+        res <- estimate_core(pool[["pooled"]], method = method, prior = prior, kw = kw, f_obs = f_obs, wt_frac = wt_frac)
     }
     message("Estimator: ", res[["note"]])
     kp[["pool"]] <- rep(id, nrow(kp))
@@ -251,8 +263,10 @@ fdm_estimate <- function(evidence, profiles = NULL, exposures = NULL, id = "pool
 
 #' Corrected counts of one library
 #'
-#' Subtracts the expected error reads e_j * coverage_j from every SNV that has a rate (rounded, floored
-#' at zero). Multi-nucleotide codon variants are not corrected, as they need two or three independent
+#' Subtracts the expected error reads e_j * exposure_j from every SNV that has a rate (rounded, floored
+#' at zero). The exposure is the coverage of SNV j by wildtype reads (`wt_cov`, from `dms_count
+#' --wt_cov`): an error on a read that carries another variant gives a double mutant, not a false SNV.
+#' Without `wt_cov` the exposure is the SNV's coverage, as in fdmcorrect 0.1. Multi-nucleotide codon variants are not corrected, as they need two or three independent
 #' errors.
 #'
 #' @param library_variants Path of the library's programmed variants (CSV from
@@ -263,17 +277,28 @@ fdm_estimate <- function(evidence, profiles = NULL, exposures = NULL, id = "pool
 #'   against it.
 #' @param outdir Optional directory to write the two tables to.
 #' @param out,seq_error_rate File names of the two tables in `outdir`.
+#' @param wt_cov Optional path of the library's wildtype-read coverage (`dms_count --wt_cov`): the
+#'   exposure of each SNV. Strongly recommended; without it, libraries with many variant-carrying reads
+#'   are over-corrected.
 #' @return A list: `counts`, the library variants with `counts` and `counts_per_cov` corrected and the
 #'   originals kept as `counts_raw` and `counts_per_cov_raw`; and `seq_error_rate`, one row per possible
 #'   SNV of the reference with its evidence, rate and prior.
 #' @export
 fdm_correct <- function(library_variants, evidence, rates, reference, outdir = NULL,
-                        out = "fdm_corrected_counts.csv", seq_error_rate = "fdm_seq_error_rate.csv") {
+                        out = "fdm_corrected_counts.csv", seq_error_rate = "fdm_seq_error_rate.csv",
+                        wt_cov = NULL) {
     check_reference_frame(reference, library_variants)
     r <- correct_core(wt_path = reference, filtered_path = library_variants, evidence_path = evidence,
-                      rates_path = rates)
+                      rates_path = rates, wt_cov_path = wt_cov)
     message("FDM correction: ", r[["n_corrected"]], " of ", r[["n_snv"]], " single-nucleotide variants corrected; ",
             r[["n_snv"]] - r[["n_corrected"]], " without an estimable rate left unchanged.")
+    if (is.null(wt_cov)) {
+        message("WARNING: no wildtype coverage (dms_count --wt_cov): the expected error reads are e x coverage,\n",
+                "  which over-corrects libraries with many variant-carrying reads.")
+    } else {
+        message("FDM correction: exposure = wildtype reads, ", sprintf("%.1f", 100 * r[["wt_fraction"]]),
+                " % of the coverage of the single-nucleotide variants.")
+    }
     ic <- r[["counts"]]
     ic$counts_raw <- ic$counts
     ic$counts_per_cov_raw <- ic$counts_per_cov
@@ -297,13 +322,17 @@ fdm_correct <- function(library_variants, evidence, rates, reference, outdir = N
 #' @param outdir Output directory: one subdirectory per library (named by `ids`) and one for the pool.
 #' @param ids Library names; by default the file names of `raw_counts` up to the first dot.
 #' @param pool Name of the pool and its subdirectory.
+#' @param wt_cov Optional paths of the libraries' wildtype-read coverage tables (`dms_count --wt_cov`),
+#'   one per count table, in the same order.
 #' @param ... Passed to [fdm_estimate()] (`method`, `prior`, `subtract_genuine_doubles`).
 #' @inheritParams fdm_evidence
 #' @return Invisibly, the paths of the corrected count tables.
 #' @export
 fdm_run <- function(raw_counts, codon_library, reference, outdir = ".", ids = NULL, pool = "pool",
-                    max_fd_dist = 40, min_fd_dist = 13, ...) {
+                    max_fd_dist = 40, min_fd_dist = 13, wt_cov = NULL, ...) {
     if (is.null(ids)) ids <- sub("\\..*$", "", basename(raw_counts))
+    if (!is.null(wt_cov) && length(wt_cov) != length(raw_counts))
+        stop("one wildtype coverage table per count table, in the same order")
     if (length(ids) != length(raw_counts) || anyDuplicated(ids) || pool %in% ids)
         stop("library names must be unique, one per count table, and differ from the pool name")
     lv <- file.path(outdir, ids, "fdm_library_variants.csv")
@@ -313,15 +342,36 @@ fdm_run <- function(raw_counts, codon_library, reference, outdir = ".", ids = NU
                      min_fd_dist = min_fd_dist, outdir = file.path(outdir, ids[q]))
     }
     fdm_estimate(file.path(outdir, ids, "fdm_evidence.csv"), id = pool, max_fd_dist = max_fd_dist,
-                 outdir = file.path(outdir, pool), ...)
+                 outdir = file.path(outdir, pool), wt_cov = wt_cov, ...)
     for (q in seq_along(raw_counts))
         fdm_correct(lv[q], file.path(outdir, ids[q], "fdm_evidence.csv"), file.path(outdir, pool, "fdm_rates.csv"),
-                    reference, outdir = file.path(outdir, ids[q]))
+                    reference, outdir = file.path(outdir, ids[q]), wt_cov = wt_cov[q])
     invisible(file.path(outdir, ids, "fdm_corrected_counts.csv"))
 }
 
 ## the files in the order of their library names (column `library` of their first row; a table without
 ## rows sorts last, in the order given)
+## wildtype fraction of each pooled SNV's coverage: over the libraries, sum of cov x (wt_cov / cov at
+## its base) over sum of cov, on the evidence rows that are pooled (finite F and M)
+pooled_wt_fraction <- function(evidence_tables, wt_cov, base_mut) {
+    num <- den <- numeric(length(base_mut))
+    for (q in seq_along(evidence_tables)) {
+        e <- evidence_tables[[q]]
+        e <- e[is.finite(e[["F"]]) & is.finite(e[["M"]]) & is.finite(e[["cov"]]), , drop = FALSE]
+        if (nrow(e) == 0) next
+        w <- utils::read.delim(wt_cov[q])
+        if (!all(c("pos", "cov", "wt_cov") %in% names(w)))
+            stop("wildtype coverage table ", wt_cov[q], " needs the columns pos, cov, wt_cov (dms_count --wt_cov)")
+        i <- match(as.integer(sub(":.*", "", e[["base_mut"]])), w[["pos"]])
+        f <- ifelse(is.na(i), 1, ifelse(w[["cov"]][i] > 0, pmin(w[["wt_cov"]][i] / w[["cov"]][i], 1), 1))
+        k <- match(e[["base_mut"]], base_mut); ok <- !is.na(k)
+        kk <- factor(k[ok], levels = seq_along(base_mut))
+        num <- num + as.numeric(tapply(e[["cov"]][ok] * f[ok], kk, sum, default = 0))
+        den <- den + as.numeric(tapply(e[["cov"]][ok], kk, sum, default = 0))
+    }
+    ifelse(den > 0, num / den, 1)
+}
+
 by_library <- function(paths) {
     if (length(paths) < 2) return(paths)
     lib <- vapply(paths, function(f) {

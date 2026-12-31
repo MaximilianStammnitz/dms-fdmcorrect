@@ -13,6 +13,7 @@ fdm_run(
   pool = "pool",
   max_fd_dist = 40,
   min_fd_dist = 13,
+  wt_cov = NULL,
   ...
 )
 }
@@ -28,6 +29,9 @@ fdm_run(
 \item{pool}{Name of the pool and its subdirectory.}
 
 \item{max_fd_dist, min_fd_dist}{Codon distance window of the anchors (pipeline defaults 40 and 13).}
+
+\item{wt_cov}{Optional paths of the libraries' wildtype-read coverage tables (`dms_count --wt_cov`),
+one per count table, in the same order.}
 
 \item{...}{Passed to [fdm_estimate()] (`method`, `prior`, `subtract_genuine_doubles`).}
 }

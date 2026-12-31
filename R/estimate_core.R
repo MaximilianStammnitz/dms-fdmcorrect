@@ -87,7 +87,8 @@ fit_level <- function(level, cls, y, m, mu_parent, nu_parent) {
 ## measured on reads carrying TWO programmed multi-nucleotide variants (which no sequencing error can
 ## create), pooled over the libraries of this pool. The expected genuine-double reads for variant j are
 ##   G_j = f_j^true * sum_p kappa(d_jp) m_jp
-## with f_j^true the library frequency of j minus its own error rate. kappa rises from ~0 while two primer
+## with f_j^true the library frequency of j minus its own false-single frequency, e_j * w_j, where w_j is the
+## wildtype fraction of j's coverage (an error makes a false single only on a wildtype read; 0.1.3). kappa rises from ~0 while two primer
 ## footprints overlap to a plateau once they are clear, so each anchor must be weighted at its own
 ## distance; that is why the evidence step reports m_jp resolved by distance.
 
@@ -149,14 +150,17 @@ kappa_exposure <- function(paths, kappa, base_mut) {
 }
 
 ## pooled evidence table (columns base_mut, type, context, F, M) -> per-SNV rates + prior table
-## kw: kappa-weighted exposure per SNV; f_obs: the SNV's pooled library frequency. With kw = 0 (or the
-## genuine-double subtraction switched off) the function is exactly the plain Gamma-Poisson fit.
+## kw: kappa-weighted exposure per SNV; f_obs: the SNV's pooled library frequency; wt_frac: the wildtype
+## fraction of its pooled coverage (1 if unknown, as before 0.1.3). With kw = 0 (or the genuine-double
+## subtraction switched off) the function is exactly the plain Gamma-Poisson fit.
 estimate_core <- function(ev, method = "eb", prior = "substitution_type", kw = NULL, f_obs = NULL,
-                         n_iter = 5L) {
+                         n_iter = 5L, wt_frac = NULL) {
     y <- ev[["F"]]; m <- ev[["M"]]
     if (is.null(kw)) kw <- rep(0, length(y))
     if (is.null(f_obs)) f_obs <- rep(0, length(y))
     kw <- ifelse(is.finite(kw), kw, 0); f_obs <- ifelse(is.finite(f_obs), f_obs, 0)
+    if (is.null(wt_frac)) wt_frac <- rep(1, length(y))
+    wt_frac <- ifelse(is.finite(wt_frac) & wt_frac > 0, pmin(wt_frac, 1), 1)
     na <- rep(NA_real_, length(y))
     est <- data.frame(base_mut = ev[["base_mut"]], type = ev[["type"]], context = ev[["context"]],
                       F = y, M = m, kappa_exposure = kw, G = rep(0, length(y)), F_error = y,
@@ -193,8 +197,9 @@ estimate_core <- function(ev, method = "eb", prior = "substitution_type", kw = N
     ## Expectation-maximisation over the two sources of a false-double read. A read at variant j is a
     ## sequencing error with probability M_j e_j / (M_j e_j + G_j) and a genuine double integration
     ## otherwise, so the error reads are F_error_j = F_j * M_j e_j / (M_j e_j + G_j) (E step) and the
-    ## hierarchy is refitted on those (M step). G_j itself depends on e_j through f^true = f_obs - e,
-    ## so it is updated each round. This keeps the counts non-negative, which a plain F - G subtraction
+    ## hierarchy is refitted on those (M step). G_j itself depends on e_j through f^true = f_obs - e w
+    ## (w: wildtype fraction of j's coverage; the false singles of j are e x its wildtype reads), so it
+    ## is updated each round. This keeps the counts non-negative, which a plain F - G subtraction
     ## does not, and leaves the estimator untouched when G = 0.
     yy <- ifelse(usable, y, 0)
     use_gd <- any(kw > 0)
@@ -203,7 +208,7 @@ estimate_core <- function(ev, method = "eb", prior = "substitution_type", kw = N
         e <- ifelse(mm > 0, yy / mm, 0)
         for (it in seq_len(if (use_gd) n_iter else 1L)) {
             if (!use_gd) break
-            G <- pmax(f_obs - e, 0) * kw
+            G <- pmax(f_obs - e * wt_frac, 0) * kw
             yy <- ifelse(mm * e + G > 0, y * (mm * e) / (mm * e + G), y)
             e <- ifelse(mm > 0, yy / mm, 0)
         }
@@ -213,7 +218,7 @@ estimate_core <- function(ev, method = "eb", prior = "substitution_type", kw = N
     }
     fit <- fit_once(yy)
     if (use_gd) for (it in seq_len(n_iter)) {
-        G <- pmax(f_obs - fit[["e"]], 0) * kw
+        G <- pmax(f_obs - fit[["e"]] * wt_frac, 0) * kw
         yy <- ifelse(mm * fit[["e"]] + G > 0, y * (mm * fit[["e"]]) / (mm * fit[["e"]] + G), y)
         yy <- ifelse(usable, yy, 0)
         fit <- fit_once(yy)

@@ -14,7 +14,8 @@ fdm_estimate(
   max_fd_dist = 40,
   subtract_genuine_doubles = TRUE,
   wildtype = FALSE,
-  outdir = NULL
+  outdir = NULL,
+  wt_cov = NULL
 )
 }
 \arguments{
@@ -35,6 +36,10 @@ fdm_estimate(
 
 \item{wildtype}{`TRUE` for a library of the unmutated template, which has no anchors: the evidence
 is summed and no rates are estimated.}
+
+\item{wt_cov}{Optional paths of the libraries' wildtype-read coverage tables (`dms_count --wt_cov`), one
+per evidence file, in the same order. The genuine-double subtraction then takes j's true frequency
+as its observed frequency minus e_j x the wildtype fraction of its coverage (otherwise minus e_j).}
 
 \item{outdir}{Optional directory to write `fdm_rates.csv`, `fdm_prior_fit.csv`,
 `fdm_rates_per_library.csv` and `fdm_kappa_profile.csv` to.}

@@ -11,7 +11,8 @@ fdm_correct(
   reference,
   outdir = NULL,
   out = "fdm_corrected_counts.csv",
-  seq_error_rate = "fdm_seq_error_rate.csv"
+  seq_error_rate = "fdm_seq_error_rate.csv",
+  wt_cov = NULL
 )
 }
 \arguments{
@@ -28,6 +29,10 @@ against it.}
 \item{outdir}{Optional directory to write the two tables to.}
 
 \item{out, seq_error_rate}{File names of the two tables in `outdir`.}
+
+\item{wt_cov}{Optional path of the library's wildtype-read coverage (`dms_count --wt_cov`): the
+exposure of each SNV. Strongly recommended; without it, libraries with many variant-carrying reads
+are over-corrected.}
 }
 \value{
 A list: `counts`, the library variants with `counts` and `counts_per_cov` corrected and the
@@ -35,7 +40,7 @@ A list: `counts`, the library variants with `counts` and `counts_per_cov` correc
   SNV of the reference with its evidence, rate and prior.
 }
 \description{
-Subtracts the expected error reads e_j * coverage_j from every SNV that has a rate (rounded, floored
+Subtracts the expected error reads e_j * exposure_j from every SNV that has a rate (rounded, floored
 at zero). Multi-nucleotide codon variants are not corrected, as they need two or three independent
 errors.
 }
